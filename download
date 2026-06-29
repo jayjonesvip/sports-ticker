@@ -1,0 +1,108 @@
+(() => {
+  const Config = window.SportsTickerConfig;
+  const form = document.getElementById("settingsForm");
+  const status = document.getElementById("status");
+
+  const fields = [
+    "apiKey",
+    "leagueId",
+    "leagueName",
+    "watchedTeam",
+    "dashboardTitle",
+    "tickerLabel",
+    "sportIcon",
+    "alertTitle",
+    "accentColor",
+    "refreshSeconds",
+    "tickerSpeedSeconds",
+    "alertDurationSeconds",
+    "showSidePanel",
+    "enableScoreAlert",
+    "demoMode"
+  ];
+
+  function loadForm() {
+    const settings = Config.getSettings();
+
+    for (const field of fields) {
+      const el = form.elements[field];
+      if (!el) continue;
+
+      if (el.type === "checkbox") {
+        el.checked = Boolean(settings[field]);
+      } else {
+        el.value = settings[field];
+      }
+    }
+
+    applyAdminAccent(settings.accentColor);
+  }
+
+  function readForm() {
+    const settings = Config.getSettings();
+
+    for (const field of fields) {
+      const el = form.elements[field];
+      if (!el) continue;
+
+      if (el.type === "checkbox") {
+        settings[field] = el.checked;
+      } else if (el.type === "number") {
+        settings[field] = Number(el.value);
+      } else {
+        settings[field] = el.value;
+      }
+    }
+
+    return settings;
+  }
+
+  function showStatus(message) {
+    status.textContent = message;
+    window.clearTimeout(showStatus.timeout);
+    showStatus.timeout = window.setTimeout(() => {
+      status.textContent = "";
+    }, 3500);
+  }
+
+  function applyAdminAccent(color) {
+    document.documentElement.style.setProperty("--accent", color || "#ff6a00");
+  }
+
+  form.addEventListener("submit", e => {
+    e.preventDefault();
+    const saved = Config.saveSettings(readForm());
+    applyAdminAccent(saved.accentColor);
+    showStatus("Saved. The ticker will use these settings.");
+  });
+
+  document.getElementById("resetButton").addEventListener("click", () => {
+    const settings = Config.resetSettings();
+    loadForm();
+    applyAdminAccent(settings.accentColor);
+    showStatus("Reset to defaults.");
+  });
+
+  document.getElementById("testAlertButton").addEventListener("click", () => {
+    Config.triggerTestAlert();
+    showStatus("Test alert sent. Keep the ticker open in another tab/window to see it.");
+  });
+
+  document.getElementById("leaguePreset").addEventListener("change", e => {
+    const preset = Config.LEAGUE_PRESETS[e.target.value];
+    if (!preset) return;
+
+    for (const [key, value] of Object.entries(preset)) {
+      const el = form.elements[key];
+      if (el) el.value = value;
+    }
+
+    showStatus("Preset applied. Hit Save Settings to keep it.");
+  });
+
+  form.elements.accentColor.addEventListener("input", e => {
+    applyAdminAccent(e.target.value);
+  });
+
+  loadForm();
+})();

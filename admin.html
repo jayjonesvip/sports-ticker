@@ -1,0 +1,378 @@
+(() => {
+  const Config = window.SportsTickerConfig;
+  let settings = Config.getSettings();
+
+  let lastScoresByEvent = new Map();
+  let refreshTimer = null;
+  let latestEvents = [];
+
+  const els = {
+    dashboardTitle: document.getElementById("dashboardTitle"),
+    subtitle: document.getElementById("subtitle"),
+    sportIcon: document.getElementById("sportIcon"),
+    time: document.getElementById("time"),
+    date: document.getElementById("date"),
+    featured: document.getElementById("featured"),
+    sidePanel: document.getElementById("sidePanel"),
+    gameList: document.getElementById("gameList"),
+    tickerLabel: document.getElementById("tickerLabel"),
+    ticker: document.getElementById("ticker"),
+    touchdown: document.getElementById("touchdown"),
+    touchdownTitle: document.getElementById("touchdownTitle"),
+    touchdownTeam: document.getElementById("touchdownTeam")
+  };
+
+  function applySettings() {
+    settings = Config.getSettings();
+
+    document.documentElement.style.setProperty("--accent", settings.accentColor);
+    document.documentElement.style.setProperty("--ticker-speed", `${settings.tickerSpeedSeconds}s`);
+
+    els.dashboardTitle.textContent = settings.dashboardTitle;
+    els.tickerLabel.textContent = settings.tickerLabel;
+    els.sportIcon.textContent = settings.sportIcon;
+    els.touchdownTitle.textContent = settings.alertTitle;
+
+    document.querySelector(".dashboard-layout").classList.toggle("no-side", !settings.showSidePanel);
+  }
+
+  function updateClock() {
+    const now = new Date();
+
+    els.time.textContent = now.toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit"
+    });
+
+    els.date.textContent = now.toLocaleDateString([], {
+      weekday: "long",
+      month: "short",
+      day: "numeric",
+      year: "numeric"
+    });
+  }
+
+  function apiBase() {
+    return `https://www.thesportsdb.com/api/v1/json/${encodeURIComponent(settings.apiKey)}`;
+  }
+
+  function todayYYYYMMDD() {
+    const d = new Date();
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  async function getJson(url) {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  }
+
+  async function loadEvents() {
+    try {
+      if (settings.demoMode) {
+        latestEvents = buildDemoEvents();
+      } else {
+        latestEvents = await fetchSportsDbEvents();
+      }
+
+      detectScoreChanges(latestEvents);
+      render(latestEvents);
+    } catch (err) {
+      console.error(err);
+      renderError(`Could not load sports data. ${err.message || err}`);
+    }
+  }
+
+  async function fetchSportsDbEvents() {
+    const base = apiBase();
+    const today = todayYYYYMMDD();
+    let events = [];
+
+    // Today's league events.
+    const todayUrl = `${base}/eventsday.php?d=${encodeURIComponent(today)}&l=${encodeURIComponent(settings.leagueId)}`;
+    const todayData = await getJson(todayUrl);
+    events = todayData.events || [];
+
+    // Fallback: upcoming league events.
+    if (!events.length) {
+      const nextUrl = `${base}/eventsnextleague.php?id=${encodeURIComponent(settings.leagueId)}`;
+      const nextData = await getJson(nextUrl);
+      events = nextData.events || [];
+    }
+
+    // Fallback: previous league events.
+    if (!events.length) {
+      const pastUrl = `${base}/eventspastleague.php?id=${encodeURIComponent(settings.leagueId)}`;
+      const pastData = await getJson(pastUrl);
+      events = pastData.events || [];
+    }
+
+    return normalizeEvents(events);
+  }
+
+  function normalizeEvents(events) {
+    return events.map(e => {
+      const away = e.strAwayTeam || "Away";
+      const home = e.strHomeTeam || "Home";
+
+      return {
+        id: e.idEvent || `${away}-${home}-${e.dateEvent || ""}`,
+        league: e.strLeague || settings.leagueName,
+        date: e.dateEvent || "",
+        time: e.strTime || "",
+        timestamp: e.strTimestamp || "",
+        status: e.strStatus || e.strProgress || "Scheduled",
+        venue: e.strVenue || "",
+        eventName: e.strEvent || `${away} vs ${home}`,
+        away,
+        home,
+        awayScore: parseScore(e.intAwayScore),
+        homeScore: parseScore(e.intHomeScore)
+      };
+    });
+  }
+
+  function parseScore(value) {
+    if (value === null || value === undefined || value === "") return null;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function detectScoreChanges(events) {
+    if (!settings.enableScoreAlert) return;
+
+    for (const event of events) {
+      const old = lastScoresByEvent.get(event.id);
+      const currentAway = event.awayScore ?? 0;
+      const currentHome = event.homeScore ?? 0;
+
+      if (old) {
+        const watched = settings.watchedTeam.toLowerCase();
+        const watchedAwayScored = event.away.toLowerCase() === watched && currentAway > old.away;
+        const watchedHomeScored = event.home.toLowerCase() === watched && currentHome > old.home;
+
+        if (watchedAwayScored || watchedHomeScored) {
+          showScoreAlert(settings.watchedTeam);
+        }
+      }
+
+      lastScoresByEvent.set(event.id, {
+        away: currentAway,
+        home: currentHome
+      });
+    }
+  }
+
+  function showScoreAlert(teamName) {
+    els.touchdownTitle.textContent = settings.alertTitle;
+    els.touchdownTeam.textContent = teamName;
+    els.touchdown.classList.add("show");
+
+    window.clearTimeout(showScoreAlert.timeout);
+    showScoreAlert.timeout = window.setTimeout(() => {
+      els.touchdown.classList.remove("show");
+    }, settings.alertDurationSeconds * 1000);
+  }
+
+  function chooseFeatured(events) {
+    if (!events.length) return null;
+
+    const watched = events.find(e =>
+      e.home.toLowerCase() === settings.watchedTeam.toLowerCase() ||
+      e.away.toLowerCase() === settings.watchedTeam.toLowerCase()
+    );
+
+    return watched || events[0];
+  }
+
+  function render(events) {
+    renderFeatured(events);
+    renderGameList(events);
+    renderTicker(events);
+
+    els.subtitle.textContent =
+      `${settings.leagueName} · Watching ${settings.watchedTeam} · Updated ${new Date().toLocaleTimeString()}`;
+  }
+
+  function renderFeatured(events) {
+    const game = chooseFeatured(events);
+
+    if (!game) {
+      els.featured.innerHTML = `<div class="error-card">No games found.</div>`;
+      return;
+    }
+
+    els.featured.innerHTML = `
+      <div class="team away">
+        <div class="team-name">${escapeHtml(game.away)}</div>
+        <div class="team-label">Away</div>
+      </div>
+
+      <div class="versus">
+        <div class="score">${formatScore(game.awayScore)}</div>
+        <div class="vs">VS</div>
+        <div class="score">${formatScore(game.homeScore)}</div>
+        <div class="status-pill">${escapeHtml(game.status)}</div>
+      </div>
+
+      <div class="team home">
+        <div class="team-name">${escapeHtml(game.home)}</div>
+        <div class="team-label">Home</div>
+      </div>
+
+      <div class="game-meta">
+        ${escapeHtml(formatGameDateTime(game))}
+        ${game.venue ? ` · ${escapeHtml(game.venue)}` : ""}
+      </div>
+    `;
+  }
+
+  function renderGameList(events) {
+    if (!events.length) {
+      els.gameList.innerHTML = `<div class="error-card">No games to list.</div>`;
+      return;
+    }
+
+    els.gameList.innerHTML = events
+      .map(game => `
+        <div class="game-card">
+          <div class="teams">
+            <div>${escapeHtml(game.away)} ${formatScore(game.awayScore)}</div>
+            <div>${formatScore(game.homeScore)} ${escapeHtml(game.home)}</div>
+          </div>
+          <div class="small-meta">
+            ${escapeHtml(game.status)} · ${escapeHtml(formatGameDateTime(game))}
+          </div>
+        </div>
+      `)
+      .join("");
+  }
+
+  function renderTicker(events) {
+    if (!events.length) {
+      els.ticker.innerHTML = `<span>No games found.</span>`;
+      return;
+    }
+
+    els.ticker.innerHTML = events
+      .map(game => {
+        const scoreText =
+          `${game.away} ${formatScore(game.awayScore)} @ ${game.home} ${formatScore(game.homeScore)}`;
+
+        return `<span>${escapeHtml(scoreText)} · ${escapeHtml(game.status)} · ${escapeHtml(formatGameDateTime(game))}</span>`;
+      })
+      .join("");
+  }
+
+  function renderError(message) {
+    els.featured.innerHTML = `<div class="error-card">${escapeHtml(message)}</div>`;
+    els.gameList.innerHTML = "";
+    els.ticker.innerHTML = `<span>${escapeHtml(message)}</span>`;
+    els.subtitle.textContent = "Error loading data";
+  }
+
+  function formatScore(score) {
+    return score === null ? "-" : String(score);
+  }
+
+  function formatGameDateTime(game) {
+    if (!game.date && !game.time) return "Time TBD";
+
+    const cleanTime = game.time
+      ? game.time.replace(":00+00:00", "").replace("+00:00", "")
+      : "";
+
+    return `${game.date || ""} ${cleanTime}`.trim();
+  }
+
+  function escapeHtml(value) {
+    return String(value)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#039;");
+  }
+
+  function buildDemoEvents() {
+    const now = new Date();
+    const today = todayYYYYMMDD();
+
+    return [
+      {
+        id: "demo-browns",
+        league: settings.leagueName,
+        date: today,
+        time: now.toTimeString().slice(0, 8),
+        status: "Demo Live",
+        venue: "Garage Stadium",
+        away: "Pittsburgh Steelers",
+        home: settings.watchedTeam,
+        awayScore: 10,
+        homeScore: Math.random() > .5 ? 14 : 21
+      },
+      {
+        id: "demo-2",
+        league: settings.leagueName,
+        date: today,
+        time: "20:15:00",
+        status: "Scheduled",
+        venue: "Old Monitor Field",
+        away: "Baltimore Ravens",
+        home: "Cincinnati Bengals",
+        awayScore: null,
+        homeScore: null
+      },
+      {
+        id: "demo-3",
+        league: settings.leagueName,
+        date: today,
+        time: "16:25:00",
+        status: "Final",
+        venue: "Backyard Bowl",
+        away: "Detroit Lions",
+        home: "Green Bay Packers",
+        awayScore: 27,
+        homeScore: 24
+      }
+    ];
+  }
+
+  function restartRefreshLoop() {
+    window.clearInterval(refreshTimer);
+    refreshTimer = window.setInterval(loadEvents, settings.refreshSeconds * 1000);
+  }
+
+  function start() {
+    applySettings();
+    updateClock();
+    setInterval(updateClock, 1000);
+
+    loadEvents();
+    restartRefreshLoop();
+
+    window.addEventListener("keydown", e => {
+      if (e.key.toLowerCase() === "t") {
+        showScoreAlert(settings.watchedTeam);
+      }
+    });
+
+    window.addEventListener("storage", e => {
+      if (e.key === Config.STORAGE_KEY) {
+        applySettings();
+        lastScoresByEvent = new Map();
+        loadEvents();
+        restartRefreshLoop();
+      }
+
+      if (e.key === Config.TEST_ALERT_KEY) {
+        showScoreAlert(settings.watchedTeam);
+      }
+    });
+  }
+
+  start();
+})();
