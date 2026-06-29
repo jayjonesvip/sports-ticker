@@ -4,7 +4,6 @@
 
   let lastScoresByEvent = new Map();
   let refreshTimer = null;
-  let latestEvents = [];
 
   const els = {
     dashboardTitle: document.getElementById("dashboardTitle"),
@@ -13,13 +12,13 @@
     time: document.getElementById("time"),
     date: document.getElementById("date"),
     featured: document.getElementById("featured"),
-    sidePanel: document.getElementById("sidePanel"),
     gameList: document.getElementById("gameList"),
     tickerLabel: document.getElementById("tickerLabel"),
     ticker: document.getElementById("ticker"),
-    touchdown: document.getElementById("touchdown"),
-    touchdownTitle: document.getElementById("touchdownTitle"),
-    touchdownTeam: document.getElementById("touchdownTeam")
+    scoreAlert: document.getElementById("scoreAlert"),
+    scoreAlertTitle: document.getElementById("scoreAlertTitle"),
+    scoreAlertTeam: document.getElementById("scoreAlertTeam"),
+    dashboardLayout: document.querySelector(".dashboard-layout")
   };
 
   function applySettings() {
@@ -28,28 +27,34 @@
     document.documentElement.style.setProperty("--accent", settings.accentColor);
     document.documentElement.style.setProperty("--ticker-speed", `${settings.tickerSpeedSeconds}s`);
 
-    els.dashboardTitle.textContent = settings.dashboardTitle;
-    els.tickerLabel.textContent = settings.tickerLabel;
-    els.sportIcon.textContent = settings.sportIcon;
-    els.touchdownTitle.textContent = settings.alertTitle;
+    setText(els.dashboardTitle, settings.dashboardTitle);
+    setText(els.tickerLabel, settings.tickerLabel);
+    setText(els.sportIcon, settings.sportIcon);
+    setText(els.scoreAlertTitle, settings.alertTitle);
 
-    document.querySelector(".dashboard-layout").classList.toggle("no-side", !settings.showSidePanel);
+    if (els.dashboardLayout) {
+      els.dashboardLayout.classList.toggle("no-side", !settings.showSidePanel);
+    }
+  }
+
+  function setText(el, value) {
+    if (el) el.textContent = value;
   }
 
   function updateClock() {
     const now = new Date();
 
-    els.time.textContent = now.toLocaleTimeString([], {
+    setText(els.time, now.toLocaleTimeString([], {
       hour: "numeric",
       minute: "2-digit"
-    });
+    }));
 
-    els.date.textContent = now.toLocaleDateString([], {
+    setText(els.date, now.toLocaleDateString([], {
       weekday: "long",
       month: "short",
       day: "numeric",
       year: "numeric"
-    });
+    }));
   }
 
   function apiBase() {
@@ -72,14 +77,12 @@
 
   async function loadEvents() {
     try {
-      if (settings.demoMode) {
-        latestEvents = buildDemoEvents();
-      } else {
-        latestEvents = await fetchSportsDbEvents();
-      }
+      const events = settings.demoMode
+        ? buildDemoEvents()
+        : await fetchSportsDbEvents();
 
-      detectScoreChanges(latestEvents);
-      render(latestEvents);
+      detectScoreChanges(events);
+      render(events);
     } catch (err) {
       console.error(err);
       renderError(`Could not load sports data. ${err.message || err}`);
@@ -91,19 +94,16 @@
     const today = todayYYYYMMDD();
     let events = [];
 
-    // Today's league events.
     const todayUrl = `${base}/eventsday.php?d=${encodeURIComponent(today)}&l=${encodeURIComponent(settings.leagueId)}`;
     const todayData = await getJson(todayUrl);
     events = todayData.events || [];
 
-    // Fallback: upcoming league events.
     if (!events.length) {
       const nextUrl = `${base}/eventsnextleague.php?id=${encodeURIComponent(settings.leagueId)}`;
       const nextData = await getJson(nextUrl);
       events = nextData.events || [];
     }
 
-    // Fallback: previous league events.
     if (!events.length) {
       const pastUrl = `${base}/eventspastleague.php?id=${encodeURIComponent(settings.leagueId)}`;
       const pastData = await getJson(pastUrl);
@@ -167,13 +167,15 @@
   }
 
   function showScoreAlert(teamName) {
-    els.touchdownTitle.textContent = settings.alertTitle;
-    els.touchdownTeam.textContent = teamName;
-    els.touchdown.classList.add("show");
+    if (!els.scoreAlert) return;
+
+    setText(els.scoreAlertTitle, settings.alertTitle);
+    setText(els.scoreAlertTeam, teamName);
+    els.scoreAlert.classList.add("show");
 
     window.clearTimeout(showScoreAlert.timeout);
     showScoreAlert.timeout = window.setTimeout(() => {
-      els.touchdown.classList.remove("show");
+      els.scoreAlert.classList.remove("show");
     }, settings.alertDurationSeconds * 1000);
   }
 
@@ -193,8 +195,10 @@
     renderGameList(events);
     renderTicker(events);
 
-    els.subtitle.textContent =
-      `${settings.leagueName} · Watching ${settings.watchedTeam} · Updated ${new Date().toLocaleTimeString()}`;
+    setText(
+      els.subtitle,
+      `${settings.leagueName} · Watching ${settings.watchedTeam} · Updated ${new Date().toLocaleTimeString()}`
+    );
   }
 
   function renderFeatured(events) {
@@ -268,10 +272,10 @@
   }
 
   function renderError(message) {
-    els.featured.innerHTML = `<div class="error-card">${escapeHtml(message)}</div>`;
-    els.gameList.innerHTML = "";
-    els.ticker.innerHTML = `<span>${escapeHtml(message)}</span>`;
-    els.subtitle.textContent = "Error loading data";
+    if (els.featured) els.featured.innerHTML = `<div class="error-card">${escapeHtml(message)}</div>`;
+    if (els.gameList) els.gameList.innerHTML = "";
+    if (els.ticker) els.ticker.innerHTML = `<span>${escapeHtml(message)}</span>`;
+    setText(els.subtitle, "Error loading data");
   }
 
   function formatScore(score) {
@@ -303,7 +307,7 @@
 
     return [
       {
-        id: "demo-browns",
+        id: "demo-watched",
         league: settings.leagueName,
         date: today,
         time: now.toTimeString().slice(0, 8),
